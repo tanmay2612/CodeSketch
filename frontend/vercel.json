@@ -1,0 +1,10 @@
+{
+  "installCommand": "pnpm install --no-frozen-lockfile && pnpm update next@15 react@19 react-dom@19",
+  "redirects": [
+    {
+      "source": "/",
+      "destination": "/signin",
+      "permanent": false
+    }
+  ]
+}
