@@ -7,15 +7,11 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 
-// Backend API base URL
-const HTTP_Backend = "http://localhost:8080";
+import { HTTP_Backend } from "@/config";
 
 
 
 export default function CreateRoom() {
-  // Local state for room name input
-  // added button states
-  const [buttonState,setButtonState]=useState("")
   const [roomName, setRoomName] = useState("");
 
   // State for showing current status: 'idle' | 'loading' | 'success' | 'error'
@@ -42,22 +38,27 @@ export default function CreateRoom() {
     try {
       // Make API call to create room
       const response = await axios.post(
-        `${HTTP_Backend}/room/create`,
-        { name: roomName },
+        `${HTTP_Backend}/room`,
+        { name: roomName.trim() },
         { headers: { Authorization: token } }
       );
 
       const roomId = response.data.roomId;
+      if (roomId == null) {
+        setStatus("error");
+        setMessage(response.data.msg || "Invalid room name");
+        return;
+      }
 
       setStatus("success");
       setMessage(`Room "${roomName}" has been successfully created!`);
 
       // Navigate to the created room
       router.push(`/canvas/${roomId}`);
-    } catch (err: any) {
-      const msg = err.response?.data?.message || "Something went wrong!";
+    } catch (err) {
+      const msg = axios.isAxiosError(err) && err.response?.data?.msg;
       setStatus("error");
-      setMessage(msg);
+      setMessage(msg || "Could not create room.");
     }
   };
 
@@ -67,19 +68,22 @@ export default function CreateRoom() {
 
     try {
       // Make GET request to join room
-      const response = await axios.get(`${HTTP_Backend}/room/${roomName}`);
-
-      const roomId = response.data.roomId;
+      const response = await axios.get(`${HTTP_Backend}/room/${encodeURIComponent(roomName.trim())}`);
+      const roomId = response.data.room?.id;
+      if (roomId == null) {
+        setStatus("error");
+        setMessage("Room not found.");
+        return;
+      }
 
       setStatus("success");
       setMessage(`Joined room "${roomName}" successfully!`);
 
       // Navigate to the joined room
       router.push(`/canvas/${roomId}`);
-    } catch (err: any) {
-      const msg = err.response?.data?.message || "Room not found!";
+    } catch {
       setStatus("error");
-      setMessage(msg);
+      setMessage("Could not join room.");
     }
   };
 
@@ -89,6 +93,7 @@ export default function CreateRoom() {
 
       {/* Input field for room name */}
       <Input
+        aria-label="Room name"
         value={roomName}
         onChange={(e) => setRoomName(e.target.value)}
         placeholder="Enter Room Name"

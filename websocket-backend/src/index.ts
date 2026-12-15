@@ -42,7 +42,7 @@ function checkUser(token: string): string | null {
   }
 }
 
-const wss = new WebSocketServer({ port: 8080 });
+const wss = new WebSocketServer({ port: 8081 });
 
 wss.on("connection", function connection(ws, request) {
   const url = request.url;

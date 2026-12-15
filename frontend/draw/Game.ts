@@ -73,7 +73,16 @@ export class Game {
   }
 
   async init() {
-    this.existingShapes = await getExistingShapes(this.roomId);
+    const initial = this.existingShapes;
+    try {
+      const history = await getExistingShapes(this.roomId);
+      // Preserve live strokes and respect any full update received during loading.
+      if (this.existingShapes === initial) {
+        this.existingShapes = history.concat(initial);
+      }
+    } catch (error) {
+      console.warn("Could not restore drawing history", error);
+    }
     this.redrawCanvas();
   }
 

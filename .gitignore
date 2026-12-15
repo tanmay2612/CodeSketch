@@ -42,3 +42,12 @@ next-env.d.ts
 
 # clerk configuration (can include secrets)
 /.clerk/
+
+**/config.env
+**/.env
+node_modules/
+.next/
+dist/
+install-jdoodle.cjs
+*.env
+*.env.*

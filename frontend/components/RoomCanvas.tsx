@@ -7,7 +7,7 @@ import ErrorPage from "./Error";
 export function RoomCanvas({ roomId }: { roomId: string }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [socket, setSocket] = useState<WebSocket | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setToken] = useState<string | null>();
   const [username, setUsername] =  useState<string | null>(null);
 
   useEffect(() => {
@@ -39,7 +39,8 @@ export function RoomCanvas({ roomId }: { roomId: string }) {
     }
   }, [token, roomId]);
 
-  if (token === null) {
+  if (token === undefined) return null;
+  if (!token) {
     return <ErrorPage />;
   }
 

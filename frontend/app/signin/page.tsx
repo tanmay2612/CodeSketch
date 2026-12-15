@@ -164,7 +164,7 @@ export default function SignIn() {
                 <div className="text-center mb-8">
                   <h2 className="text-3xl font-bold text-white">Welcome Back</h2>
                   <p className="mt-2 text-sm text-zinc-300/80">
-                    'Great things are built together. Join a thriving community of creators and collaborators.'
+                    &lsquo;Great things are built together. Join a thriving community of creators and collaborators.&rsquo;
                   </p>
                 </div>
 
@@ -232,7 +232,7 @@ export default function SignIn() {
 
                 {/* Link to Sign up */}
                 <p className="mt-6 text-center text-sm text-zinc-400">
-                  Don't have an account?{" "}
+                  Don&rsquo;t have an account?{" "}
                   <a href="/signup" className="font-medium text-teal-400 hover:text-teal-300 transition-colors">
                     Sign up
                   </a>

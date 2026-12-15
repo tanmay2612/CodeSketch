@@ -203,6 +203,54 @@ app.post('/clear', async (req, res) => {
 
 
 
+
+// CodeSketch JDoodle integration
+const runtimes = new Map([
+  ["javascript", ["nodejs", "5"]],
+  ["cpp", ["cpp17", "2"]],
+  ["python", ["python3", "5"]]
+]);
+let runTimes: number[] = [];
+app.post("/execute-code", middleware, async (req: Request, res: Response): Promise<void> => {
+  const {language, code, stdin = ""} = req.body || {};
+  const runtime = runtimes.get(language);
+  if (!runtime || typeof code !== "string" || !code.trim() || code.length > 50000 ||
+      typeof stdin !== "string" || stdin.length > 10000) {
+    res.status(400).json({message:"Check language, code and input size."});
+    return;
+  }
+  const {JDOODLE_CLIENT_ID:clientId, JDOODLE_CLIENT_SECRET:clientSecret} = process.env;
+  if (!clientId || !clientSecret || !process.env.JWT_SECRET) {
+    res.status(503).json({message:"Check the HTTP backend configuration."});
+    return;
+  }
+  const now = Date.now();
+  runTimes = runTimes.filter(t => now-t < 60000);
+  if (runTimes.length >= 12) {
+    res.status(429).json({message:"Server busy. Try again in a minute."});
+    return;
+  }
+  runTimes.push(now);
+  try {
+    const response = await fetch("https://api.jdoodle.com/v1/execute", {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      signal:AbortSignal.timeout(30000),
+      body:JSON.stringify({clientId,clientSecret,script:code,stdin,language:runtime[0],versionIndex:runtime[1]})
+    });
+    const data = await response.json().catch(() => null);
+    const status = response.ok ? Number(data?.statusCode ?? 200) : response.status;
+    if (status !== 200 || typeof data?.output !== "string") {
+      const message = status === 429 ? "JDoodle quota reached. Check daily credits." :
+        [401,403].includes(status) ? "Check JDoodle credentials on the server." : "JDoodle could not execute the program.";
+      res.status(status === 429 ? 429 : 502).json({message});
+      return;
+    }
+    res.json({output:data.output});
+  } catch {
+    res.status(502).json({message:"JDoodle timed out or could not be reached."});
+  }
+});
+
 app.listen(3002, () => {
     console.log("Server is running on port 3002");
 });
