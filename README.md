@@ -2,7 +2,7 @@
 
 CodeSketch is a real-time collaboration workspace for pair programming, debugging, and sketching ideas. Create a room and share its name with a teammate to edit code, draw on a shared whiteboard, and talk over text or voice in the same browser tab.
 
-[Open the live demo](https://codesketch-930.vercel.app/)
+[Open the live demo](https://codesketch-live.vercel.app/))
 
 ## Features
 
