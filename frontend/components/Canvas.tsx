@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Code2Icon, ChevronLeft, MessageCircle } from "lucide-react";
+import { Code2Icon, ChevronLeft, MessageCircle, Users } from "lucide-react";
 import { Game } from "@/draw/Game";
 import axios from "axios";
 import { HTTP_Backend } from "@/config";
@@ -101,6 +101,8 @@ export function Canvas({
       </button>
     )}
 
+      {!isChatOpen && <RoomMembers socket={socket} roomId={roomId} />}
+
       {/* Voice Chat */}
       {!isChatOpen && (
         <VoiceChat roomId={roomId} socket={socket} />
@@ -135,4 +137,82 @@ export async function clearCanvas(roomId: string) {
     console.log("Canvas cleared successfully!");
     window.location.reload();
   }
+}
+type RoomMember = { username: string; self: boolean };
+
+function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
+  const [members, setMembers] = useState<RoomMember[] | null>(null);
+  const [open, setOpen] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMembers(null);
+    setOffline(socket.readyState !== WebSocket.OPEN);
+    function receive(event: MessageEvent) {
+      try {
+        const data = JSON.parse(event.data);
+        if (data.type !== "room_members" || String(data.roomId) !== String(roomId)) return;
+        if (Array.isArray(data.members)) setMembers(data.members);
+      } catch { /* Ignore unrelated socket traffic. */ }
+    }
+    function disconnect() { setOffline(true); setMembers(null); }
+    socket.addEventListener("message", receive);
+    socket.addEventListener("close", disconnect);
+    if (socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({type: "get_members", roomId}));
+    const timeout = window.setTimeout(() => setMembers(current => {
+      if (!current) return [];
+      return current;
+    }), 10000);
+    return () => {
+      window.clearTimeout(timeout);
+      socket.removeEventListener("message", receive);
+      socket.removeEventListener("close", disconnect);
+    };
+  }, [socket, roomId]);
+
+  useEffect(() => {
+    if (!open) return;
+    function outside(e: PointerEvent) {
+      if (!panel.current?.contains(e.target as Node)) setOpen(false);
+    }
+    function escape(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open]);
+
+  return (
+    <div ref={panel} className="fixed right-4 top-20 z-30 flex flex-col items-end gap-2 text-sm">
+      <button type="button" aria-expanded={open} title="People in this room"
+        aria-label={members?.length ? members.length + (members.length === 1 ? " person in this room" : " people in this room") : "Room members"}
+        onClick={() => setOpen(value => !value)}
+        className="flex items-center gap-2 rounded-xl bg-black px-3 py-2.5 font-semibold text-white shadow-lg hover:bg-gray-700">
+        <Users size={20} aria-hidden />
+        <span aria-live="polite">{members?.length || (offline || members ? "–" : "…")}</span>
+      </button>
+      {open && (
+        <div className="w-60 max-w-[85vw] rounded-2xl border border-gray-200 bg-white p-3 text-gray-900 shadow-xl">
+          <h2 className="px-1 pb-2 font-semibold">People in this room</h2>
+          {members?.length ? (
+            <ul className="max-h-[45vh] overflow-y-auto">
+              {members.map((member, i) => (
+                <li key={i} className="flex items-center gap-2 border-t border-gray-100 px-1 py-2">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                  <span className="break-all">{member.username}</span>
+                  {member.self && <span className="ml-auto text-xs font-medium text-blue-600">You</span>}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="px-1 text-gray-600">{offline ? "Disconnected" : members ? "Member list unavailable" : "Loading people…"}</p>}
+        </div>
+      )}
+    </div>
+  );
 }
