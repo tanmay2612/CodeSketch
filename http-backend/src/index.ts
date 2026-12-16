@@ -32,7 +32,7 @@ export const CreateRoomSchema = z.object({
 
 const app = express();
 
-app.use(cors({origin: process.env.VERCEL ? 'https://code-sketch-wine.vercel.app' : true}));
+app.use(cors({origin: process.env.VERCEL ? ['https://codesketch-live.vercel.app', 'https://code-sketch-wine.vercel.app'] : true}));
 
 
 declare global {
