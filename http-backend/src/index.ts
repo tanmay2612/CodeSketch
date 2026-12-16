@@ -254,7 +254,29 @@ import { createServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 const server = createServer(app);
 const sockets = new WebSocketServer({server, path:'/ws', maxPayload: 256 * 1024});
-const peers = new Map<WebSocket,string>();
+type Member = {room: string; userId: string; username: string};
+const peers = new Map<WebSocket, Member>();
+
+function publishMembers(roomId: string, target?: WebSocket) {
+  const members = new Map<string, string>();
+  for (const [peer, member] of peers) {
+    if (member.room === roomId && peer.readyState === WebSocket.OPEN)
+      members.set(member.userId, member.username);
+  }
+  for (const [peer, member] of peers) {
+    if (target && peer !== target) continue;
+    if (member.room !== roomId || peer.readyState !== WebSocket.OPEN) continue;
+    peer.send(JSON.stringify({
+      type: 'room_members', roomId,
+      members: Array.from(members, ([id, username]) => ({username, self: id === member.userId}))
+    }));
+  }
+}
+
+function removePeer(socket: WebSocket) {
+  const member = peers.get(socket);
+  if (member && peers.delete(socket)) publishMembers(member.room);
+}
 sockets.on('connection', (socket, request) => {
   let userId: string;
   try {
@@ -264,8 +286,8 @@ sockets.on('connection', (socket, request) => {
     if (typeof claims === 'string' || typeof claims.userid !== 'string') return socket.close(1008);
     userId = claims.userid;
   } catch { return socket.close(1008); }
-  socket.on('close', () => peers.delete(socket));
-  socket.on('error', () => peers.delete(socket));
+  socket.on('close', () => removePeer(socket));
+  socket.on('error', () => removePeer(socket));
   let pending = Promise.resolve();
   socket.on('message', raw => {
     pending = pending.then(async () => {
@@ -275,12 +297,18 @@ sockets.on('connection', (socket, request) => {
       if (!Number.isSafeInteger(id) || id < 1 || socket.readyState !== WebSocket.OPEN) return;
       if (type === 'join_room') {
         const room = await prismaClient.room.findUnique({where:{id},select:{id:true}});
-        if (room && socket.readyState === WebSocket.OPEN) peers.set(socket,String(id));
-        else socket.close(1008);
+        const user = await prismaClient.user.findUnique({where:{id:userId},select:{email:true,name:true}});
+        if (!room || !user) { socket.close(1008); return; }
+        if (socket.readyState !== WebSocket.OPEN) return;
+        const username = user.email.includes('@') ? user.name : user.email;
+        if (peers.get(socket)?.room !== String(id)) removePeer(socket);
+        peers.set(socket,{room:String(id), userId, username});
+        publishMembers(String(id));
         return;
       }
-      if (peers.get(socket) !== String(id)) return;
-      if (type === 'leave_room') { peers.delete(socket); return; }
+      if (peers.get(socket)?.room !== String(id)) return;
+      if (type === 'leave_room') { removePeer(socket); return; }
+      if (type === 'get_members') { publishMembers(String(id), socket); return; }
       if (!['chat','messages','code_change','offer','answer','ice-candidate'].includes(type)) return;
       if (type === 'chat') {
         if (typeof event.message !== 'string') return;
@@ -289,7 +317,7 @@ sockets.on('connection', (socket, request) => {
         await prismaClient.chat.create({data:{roomId:id,userId,message:event.message}});
       }
       for (const [peer, room] of peers) {
-        if (room !== String(id) || peer.readyState !== WebSocket.OPEN) continue;
+        if (room.room !== String(id) || peer.readyState !== WebSocket.OPEN) continue;
         if (peer === socket && type !== 'chat' && type !== 'messages') continue;
         const payload = type === 'messages' ? {...event,status:peer===socket?'sent':'received',username:peer===socket?'me':event.username} : event;
         peer.send(JSON.stringify(payload));
