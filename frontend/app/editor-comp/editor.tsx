@@ -1,7 +1,28 @@
 import React, { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
-import { editor } from "monaco-editor";
+
 import { HTTP_Backend } from "@/config";
+
+// Reapply the local change against the server's newer revision.
+function change(before:string, after:string) {
+  let start = 0, end = before.length, tail = after.length;
+  while (start < end && start < tail && before[start] === after[start]) start++;
+  while (end > start && tail > start && before[end-1] === after[tail-1]) { end--; tail--; }
+  return {start,end,text:after.slice(start,tail)};
+}
+
+function rebase(base:string, local:string, remote:string) {
+  if (local === remote || local === base) return remote;
+  const a = change(base,local), b = change(base,remote);
+  const delta = remote.length - base.length;
+  if (b.end <= a.start)
+    return remote.slice(0,a.start+delta) + a.text + remote.slice(a.end+delta);
+  if (a.end <= b.start)
+    return remote.slice(0,a.start) + a.text + remote.slice(a.end);
+  // Keep both insertions when replacement ranges overlap.
+  return remote.slice(0,Math.min(a.start,b.start)) + b.text + a.text +
+    remote.slice(Math.max(a.end,b.end)+delta);
+}
 
 interface MonacoEditorProps {
   roomId: string;
@@ -16,18 +37,8 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
   socket,
   language,
   onLanguageChange,
-  canEdit = false,
 }) => {
-  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const [output, setOutput] = useState<string>("");
-  const isLocalChange = useRef<boolean>(false);
-
-  const editable = useRef(canEdit);
-  useEffect(() => {
-    editable.current = canEdit;
-    editorRef.current?.updateOptions({readOnly: !canEdit});
-  }, [canEdit]);
-
   const languages = [
     { id: "javascript", label: "JavaScript" },
     { id: "python", label: "Python" },
@@ -48,49 +59,96 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
     }
   };
 
-  // Handle editor mount
-  const handleEditorDidMount = (editor: editor.IStandaloneCodeEditor) => {
-    editorRef.current = editor;
+  type Language = MonacoEditorProps["language"];
+  const [doc, setDoc] = useState<{lang:Language; text:string} | null>(null);
+  const [notice,setNotice] = useState("Syncing…");
+  const actions = useRef<{edit:(text:string)=>void;select:(lang:Language)=>void}>({edit:()=>{},select:()=>{}});
+  const choose = useRef(onLanguageChange);
+  choose.current = onLanguageChange;
 
-    editor.onDidChangeModelContent(() => {
-      const code = editor.getValue();
-      if (editable.current && socket.readyState === 1 && code !== undefined && !isLocalChange.current) {
-        socket.send(
-          JSON.stringify({
-            type: "code_change",
-            code,
-            roomId,
-          }),
-        );
-      }
-      isLocalChange.current = false;
-    });
-  };
-
-  // Handle WebSocket messages
   useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      const message = JSON.parse(event.data);
-      if (message.type === "code_change" && message.roomId === roomId) {
-        const code = message.code;
-        if (editorRef.current && code !== editorRef.current.getValue()) {
-          isLocalChange.current = true;
-          editorRef.current.setValue(code);
-        }
+    let lang: Language | undefined;
+    let revision = 0;
+    let base = "";
+    let draft = "";
+    let sent: string | undefined;
+    let queued: Language | undefined;
+    function send(data: object) {
+      if (socket.readyState === WebSocket.OPEN)
+        socket.send(JSON.stringify({...data, roomId}));
+      else setNotice("Disconnected");
+    }
+    function flush() {
+      if (!lang || sent !== undefined) return;
+      if (draft.length > 50000) { setNotice("Limit 50,000 characters"); return; }
+      if (draft !== base) {
+        sent = draft;
+        send({type:"code_change",language:lang,code:draft,revision});
+      } else if (queued) {
+        send({type:"code_language",language:queued});
+        queued = undefined;
       }
+    }
+    actions.current = {
+      edit(text) {
+        if (!lang || draft === text) return;
+        draft = text;
+        setDoc({lang,text});
+        flush();
+      },
+      select(next) { queued = next; flush(); }
     };
-
-    socket.addEventListener("message", handleMessage);
-
+    function receive(event: MessageEvent) {
+      const d = JSON.parse(event.data);
+      if (d.type !== "code_state" || String(d.roomId) !== String(roomId)) return;
+      const next: Language = d.language;
+      if (!["javascript","cpp","python"].includes(next)) return;
+      if (lang && lang !== next && !d.select) return;
+      const remote = d.code ?? getDefaultCode(next);
+      if (lang !== next) {
+        lang = next;
+        choose.current(next);
+        draft = remote;
+        sent = undefined;
+        queued = undefined;
+        setNotice("");
+      } else if (d.ack) {
+        sent = undefined;
+        setNotice("");
+      } else if (sent !== undefined && !d.conflict) {
+        // The server will reject our stale revision and return the latest text.
+        return;
+      } else if (d.conflict && sent !== undefined) {
+        draft = rebase(base,draft,remote);
+        sent = undefined;
+        setNotice(draft === remote ? "" : "Merging…");
+      } else {
+        draft = remote;
+        setNotice("");
+      }
+      revision = d.revision;
+      base = remote;
+      setDoc({lang:next,text:draft});
+      flush();
+    }
+    function load() { send({type:"get_code"}); }
+    function offline() { setNotice("Disconnected"); }
+    setDoc(null);
+    socket.addEventListener("message",receive);
+    socket.addEventListener("close",offline);
+    if (socket.readyState === WebSocket.OPEN) load();
+    else socket.addEventListener("open",load);
     return () => {
-      socket.removeEventListener("message", handleMessage);
+      socket.removeEventListener("message",receive);
+      socket.removeEventListener("close",offline);
+      socket.removeEventListener("open",load);
     };
-  }, [roomId, socket]);
+  }, [socket,roomId]);
 
   const [running, setRunning] = useState(false);
   const [stdin, setStdin] = useState("");
   const runCode = async () => {
-    const code = editorRef.current?.getValue();
+    const code = doc?.text;
     const token = localStorage.getItem("token");
     if (!token) return setOutput("Sign in to run code.");
     if (!code?.trim()) return setOutput("Enter some code first.");
@@ -113,11 +171,11 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
     <div className="h-full flex flex-col overflow-hidden">
       <div className="bg-[#1e1e1e] p-2 flex justify-between items-center">
         <div className="flex items-center space-x-4">
-          <span className="text-white text-sm">Code Editor</span>
+          <span className="text-white text-sm">{notice || "Live editor"}</span>
           <select
             value={language}
             onChange={(e) =>
-              onLanguageChange(
+              actions.current.select(
                 e.target.value as "javascript" | "python" | "cpp",
               )
             }
@@ -138,11 +196,11 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
       <div className="flex-grow min-h-0">
         <Editor
           height="100%"
-          path={language} defaultValue={getDefaultCode(language)}
+          value={doc?.text ?? ""}
           language={language}
           theme="vs-dark"
           options={{
-            readOnly: !canEdit,
+            readOnly: !doc || notice === "Disconnected",
             minimap: { enabled: false },
             fontSize: 14,
             scrollBeyondLastLine: false,
@@ -150,7 +208,7 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
             roundedSelection: true,
             automaticLayout: true,
           }}
-          onMount={handleEditorDidMount}
+          onChange={value => actions.current.edit(value ?? "")}
         />
       </div>
       <textarea className="bg-zinc-900 text-white p-2" aria-label="Standard input" rows={2} placeholder="Standard input (optional)" value={stdin} onChange={e => setStdin(e.target.value)} />
