@@ -32,9 +32,7 @@ export const CreateRoomSchema = z.object({
 
 const app = express();
 
-app.use(cors({
-    origin: '*',  // Allow all origins (adjust this for more restrictive settings)
-}));
+app.use(cors({origin: process.env.VERCEL ? 'https://code-sketch-wine.vercel.app' : true}));
 
 
 declare global {
@@ -47,12 +45,17 @@ declare global {
 
 app.use(express.json());
 
-app.use(cors());
+
 
 import dotenv from 'dotenv';
 dotenv.config({ path: './config.env' });
 
-const JWT_SECRET = process.env.JWT_SECRET || "123123";
+const JWT_SECRET = process.env.JWT_SECRET || '';
+app.get('/', (_req,res) => {res.json({service:'CodeSketch', websocket:'/ws',configured:Boolean(JWT_SECRET && process.env.DATABASE_URL),compiler:Boolean(process.env.JDOODLE_CLIENT_ID && process.env.JDOODLE_CLIENT_SECRET)});});
+app.use((_req,res,next) => {
+  if (!JWT_SECRET || !process.env.DATABASE_URL) {res.status(503).json({message:'Backend configuration incomplete'});return;}
+  next();
+});
 
 
 app.post('/signup', async (req, res) => {
@@ -112,9 +115,9 @@ app.post('/signin', async (req, res) => {
         }
 
         const userid = user.id;
-        const token = jwt.sign({ userid }, JWT_SECRET);
+        const token = jwt.sign({ userid }, JWT_SECRET, { expiresIn: "12h" });
 
-        console.log('JWT generated:', token);
+        
         res.status(200).json({ token });
     } catch (e) {
         console.log('Error during signin:', e);
@@ -189,21 +192,16 @@ app.get('/room/:slug', async (req,res) => {
     })
 })
 
-app.post('/clear', async (req, res) => {
-    const roomId = req.body.roomId;
-
-    const room = await prismaClient.chat.deleteMany({
-        where: {
-            roomId
-        }
-    })
-
-    res.status(200).json({msg: "Cleared Canvas"})
-})
-
-
-
-
+app.post('/clear', middleware, async (req,res) => {
+  const roomId = Number(req.body?.roomId ?? req.body?.data?.roomId);
+  if (!Number.isSafeInteger(roomId)) {res.sendStatus(400);return;}
+  try {
+    const room = await prismaClient.room.findUnique({where:{id:roomId}});
+    if (!room || room.adminId !== req.userId) {res.sendStatus(403);return;}
+    await prismaClient.chat.deleteMany({where:{roomId}});
+    res.json({msg:'Cleared Canvas'});
+  } catch {res.sendStatus(500);}
+});
 // CodeSketch JDoodle integration
 const runtimes = new Map([
   ["javascript", ["nodejs", "5"]],
@@ -251,6 +249,53 @@ app.post("/execute-code", middleware, async (req: Request, res: Response): Promi
   }
 });
 
-app.listen(3002, () => {
-    console.log("Server is running on port 3002");
+// Use one HTTP server for Express and WebSocket upgrades on Vercel.
+import { createServer } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+const server = createServer(app);
+const sockets = new WebSocketServer({server, path:'/ws', maxPayload: 256 * 1024});
+const peers = new Map<WebSocket,string>();
+sockets.on('connection', (socket, request) => {
+  let userId: string;
+  try {
+    if (!JWT_SECRET || !process.env.DATABASE_URL) return socket.close(1011);
+    const token = new URL(request.url || '/', 'https://localhost').searchParams.get('token');
+    const claims = jwt.verify(token || '', JWT_SECRET);
+    if (typeof claims === 'string' || typeof claims.userid !== 'string') return socket.close(1008);
+    userId = claims.userid;
+  } catch { return socket.close(1008); }
+  socket.on('close', () => peers.delete(socket));
+  socket.on('error', () => peers.delete(socket));
+  let pending = Promise.resolve();
+  socket.on('message', raw => {
+    pending = pending.then(async () => {
+      const event = JSON.parse(raw.toString());
+      const {type,roomId} = event;
+      const id = Number(roomId);
+      if (!Number.isSafeInteger(id) || id < 1 || socket.readyState !== WebSocket.OPEN) return;
+      if (type === 'join_room') {
+        const room = await prismaClient.room.findUnique({where:{id},select:{id:true}});
+        if (room && socket.readyState === WebSocket.OPEN) peers.set(socket,String(id));
+        else socket.close(1008);
+        return;
+      }
+      if (peers.get(socket) !== String(id)) return;
+      if (type === 'leave_room') { peers.delete(socket); return; }
+      if (!['chat','messages','code_change','offer','answer','ice-candidate'].includes(type)) return;
+      if (type === 'chat') {
+        if (typeof event.message !== 'string') return;
+        const data = JSON.parse(event.message);
+        if (!data.shape && !Array.isArray(data.shapes)) return;
+        await prismaClient.chat.create({data:{roomId:id,userId,message:event.message}});
+      }
+      for (const [peer, room] of peers) {
+        if (room !== String(id) || peer.readyState !== WebSocket.OPEN) continue;
+        if (peer === socket && type !== 'chat' && type !== 'messages') continue;
+        const payload = type === 'messages' ? {...event,status:peer===socket?'sent':'received',username:peer===socket?'me':event.username} : event;
+        peer.send(JSON.stringify(payload));
+      }
+    }).catch(() => { if (socket.readyState === WebSocket.OPEN) socket.close(1011); });
+  });
 });
+export default server;
+if (!process.env.VERCEL) server.listen(Number(process.env.PORT || 3002));
