@@ -197,7 +197,7 @@ app.post('/clear', middleware, async (req,res) => {
   if (!Number.isSafeInteger(roomId)) {res.sendStatus(400);return;}
   try {
     const room = await prismaClient.room.findUnique({where:{id:roomId}});
-    if (!room || room.adminId !== req.userId) {res.sendStatus(403);return;}
+    if (!room || (room.adminId !== req.userId && !Array.from(peers.values()).some(p => p.room === String(roomId) && p.userId === req.userId))) {res.sendStatus(403);return;}
     await prismaClient.chat.deleteMany({where:{roomId}});
     res.json({msg:'Cleared Canvas'});
   } catch {res.sendStatus(500);}
@@ -257,30 +257,19 @@ const sockets = new WebSocketServer({server, path:'/ws', maxPayload: 256 * 1024}
 type Member = {hostId: string; room: string; userId: string; username: string};
 const peers = new Map<WebSocket, Member>();
 
-type Access = {all: boolean; exceptions: Set<string>};
-const permissions = new Map<string, Access>();
-
-function canEdit(member: Member) {
-  if (member.userId === member.hostId) return true;
-  const rule = permissions.get(member.room);
-  return rule ? rule.all !== rule.exceptions.has(member.userId) : false;
-}
-
-function updateAccess(actor: Member, action: string, target: unknown) {
-  if (actor.userId !== actor.hostId) return;
-  const room = actor.room;
-  if (action === 'all' || action === 'host') {
-    permissions.set(room, {all: action === 'all', exceptions: new Set<string>()});
-  } else {
-    if (action !== 'grant' && action !== 'revoke') return;
-    if (typeof target !== 'string' || target === actor.hostId) return;
-    if (!Array.from(peers.values()).some(p => p.room === room && p.userId === target)) return;
-    const rule = permissions.get(room) ?? {all:false, exceptions:new Set<string>()};
-    if ((action === 'grant') === rule.all) rule.exceptions.delete(target);
-    else rule.exceptions.add(target);
-    permissions.set(room, rule);
+type RoomSession = {
+  messages: {userId:string; username:string; msg:string}[];
+  docs: Map<string,{code:string; revision:number}>;
+  language: string;
+};
+const sessions = new Map<string, RoomSession>();
+function sessionFor(room: string) {
+  let session = sessions.get(room);
+  if (!session) {
+    session = {messages:[], docs:new Map(), language:"javascript"};
+    sessions.set(room, session);
   }
-  publishMembers(room);
+  return session;
 }
 
 function publishMembers(roomId: string, target?: WebSocket) {
@@ -294,11 +283,9 @@ function publishMembers(roomId: string, target?: WebSocket) {
     if (member.room !== roomId || peer.readyState !== WebSocket.OPEN) continue;
     peer.send(JSON.stringify({
       type: 'room_members', roomId,
-      allowAll: permissions.get(roomId)?.all ?? false,
       members: Array.from(members, ([id, person]) => ({
         username: person.username, self: id === member.userId,
-        host: id === member.hostId, canEdit: canEdit(person),
-        id: member.userId === member.hostId ? id : undefined
+        host: id === member.hostId
       }))
     }));
   }
@@ -308,7 +295,7 @@ function removePeer(socket: WebSocket) {
   const member = peers.get(socket);
   if (!member || !peers.delete(socket)) return;
   if (!Array.from(peers.values()).some(p => p.room === member.room)) {
-    permissions.delete(member.room);
+    sessions.delete(member.room);
   } else publishMembers(member.room);
 }
 sockets.on('connection', (socket, request) => {
@@ -342,14 +329,55 @@ sockets.on('connection', (socket, request) => {
       }
       const actor = peers.get(socket);
       if (!actor || actor.room !== String(id)) return;
-      if (type === 'set_access') {
-        updateAccess(actor, event.action, event.target);
+      if (type === 'messages' || type === 'get_messages') {
+        const {messages} = sessionFor(actor.room);
+        const format = (item: typeof messages[number], viewer: Member) => ({
+          username:item.userId === viewer.userId ? 'me' : item.username,
+          status:item.userId === viewer.userId ? 'sent' : 'received', msg:item.msg
+        });
+        if (type === 'get_messages') {
+          socket.send(JSON.stringify({type:'message_history', roomId, items:messages.map(m => format(m,actor))}));
+          return;
+        }
+        if (typeof event.msg !== 'string' || !event.msg.trim() || event.msg.length > 2000) return;
+        const item = {userId, username:actor.username, msg:event.msg.trim()};
+        messages.push(item);
+        if (messages.length > 200) messages.shift();
+        for (const [peer,viewer] of peers) {
+          if (viewer.room === actor.room && peer.readyState === WebSocket.OPEN)
+            peer.send(JSON.stringify({type,roomId,...format(item,viewer)}));
+        }
         return;
       }
-      if ((type === 'chat' || type === 'code_change') && !canEdit(actor)) return;
+      if (type === 'get_code' || type === 'code_change' || type === 'code_language') {
+        const session = sessionFor(actor.room);
+        const language = type === 'get_code' ? session.language : event.language;
+        if (!['javascript','python','cpp'].includes(language)) return;
+        let doc = session.docs.get(language);
+        const state = () => ({type:'code_state',roomId,language,revision:doc?.revision ?? 0,code:doc?.code});
+        if (type === 'get_code') {
+          socket.send(JSON.stringify(state()));
+          return;
+        }
+        if (type === 'code_language') session.language = language;
+        else {
+          if (typeof event.code !== 'string' || event.code.length > 50000) return;
+          if (event.revision !== (doc?.revision ?? 0) || language !== session.language) {
+            socket.send(JSON.stringify({...state(),conflict:true}));
+            return;
+          }
+          doc = {code:event.code, revision:event.revision + 1};
+          session.docs.set(language,doc);
+        }
+        for (const [peer,viewer] of peers) {
+          if (viewer.room === actor.room && peer.readyState === WebSocket.OPEN)
+            peer.send(JSON.stringify({...state(),select:type === 'code_language',ack:peer === socket && type === 'code_change'}));
+        }
+        return;
+      }
       if (type === 'leave_room') { removePeer(socket); return; }
       if (type === 'get_members') { publishMembers(String(id), socket); return; }
-      if (!['chat','messages','code_change','offer','answer','ice-candidate'].includes(type)) return;
+      if (!['chat','offer','answer','ice-candidate'].includes(type)) return;
       if (type === 'chat') {
         if (typeof event.message !== 'string') return;
         const data = JSON.parse(event.message);
@@ -358,9 +386,8 @@ sockets.on('connection', (socket, request) => {
       }
       for (const [peer, room] of peers) {
         if (room.room !== String(id) || peer.readyState !== WebSocket.OPEN) continue;
-        if (peer === socket && type !== 'chat' && type !== 'messages') continue;
-        const payload = type === 'messages' ? {...event,status:peer===socket?'sent':'received',username:peer===socket?'me':event.username} : event;
-        peer.send(JSON.stringify(payload));
+        if (peer === socket && type !== 'chat') continue;
+        peer.send(JSON.stringify(event));
       }
     }).catch(() => { if (socket.readyState === WebSocket.OPEN) socket.close(1011); });
   });
