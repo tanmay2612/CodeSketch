@@ -1,282 +1,244 @@
-// src/components/VoiceChat.tsx
 import { useEffect, useRef, useState } from "react";
-import { IconButton } from "./IconButton";
 import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 
-interface VoiceChatState {
-  isMuted: boolean;
-  isDeafened: boolean;
-  isConnected: boolean;
-  connectionStatus: string;
-  audioLevel: number;
-}
+type Peer = {
+  pc: RTCPeerConnection;
+  audio: HTMLAudioElement;
+  queue: Promise<void>;
+  pending: RTCIceCandidateInit[];
+};
 
-export function VoiceChat({
-  roomId,
-  socket,
-}: {
-  socket: WebSocket;
-  roomId: string;
-}) {
-  const [voiceState, setVoiceState] = useState<VoiceChatState>({
-    isMuted: true,
-    isDeafened: false,
-    isConnected: false,
-    connectionStatus: 'Disconnected',
-    audioLevel: 0
-  });
-
-  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
-  const audioElementRef = useRef<HTMLAudioElement | null>(null);
-  const audioAnalyserRef = useRef<AnalyserNode | null>(null);
-  const animationFrameRef = useRef<number>(null);
-
-
-  // function which is responsible to startCall
-  const startCall = async () => {
-    if (!peerConnectionRef.current) {
-      await initializeVoiceChat();
-    }
-    
-    try {
-      const offer = await peerConnectionRef.current?.createOffer();
-      await peerConnectionRef.current?.setLocalDescription(offer);
-      
-      socket.send(JSON.stringify({
-        type: 'offer',
-        offer,
-        roomId
-      }));
-      
-      setVoiceState(prev => ({
-        ...prev,
-        connectionStatus: 'Calling...'
-      }));
-      
-      console.log('📞 Outgoing call started', offer);
-    } catch (error) {
-      console.error('Failed to start call:', error);
-    }
-  };
-
-  // function which is responsible to initializeVoiceChat
-  const initializeVoiceChat = async () => {
-    try {
-      const configuration = { 
-        iceServers: [
-          { urls: 'stun:stun.l.google.com:19302' }
-        ] 
-      };
-      
-      peerConnectionRef.current = new RTCPeerConnection(configuration);
-      
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      localStreamRef.current = stream;
-      
-      const audioContext = new AudioContext();
-      const analyser = audioContext.createAnalyser();
-      const source = audioContext.createMediaStreamSource(stream);
-      source.connect(analyser);
-      audioAnalyserRef.current = analyser;
-      
-      stream.getTracks().forEach(track => {
-        if (peerConnectionRef.current) {
-          peerConnectionRef.current.addTrack(track, stream);
-        }
-      });
-
-      stream.getAudioTracks().forEach(track => {
-        track.enabled = !voiceState.isMuted;
-      });
-
-      peerConnectionRef.current.onconnectionstatechange = () => {
-        const status = peerConnectionRef.current?.connectionState || 'unknown';
-        setVoiceState(prev => ({
-          ...prev,
-          connectionStatus: status
-        }));
-        console.log('📡 Connection state:', status);
-      };
-
-      peerConnectionRef.current.ontrack = (event) => {
-        console.log('🎵 Received remote stream');
-        remoteStreamRef.current = event.streams[0];
-        if (audioElementRef.current) {
-          audioElementRef.current.srcObject = event.streams[0];
-        }
-      };
-
-      peerConnectionRef.current.onicecandidate = (event) => {
-        if (event.candidate) {
-          socket.send(JSON.stringify({
-            type: 'ice-candidate',
-            candidate: event.candidate,
-            roomId
-          }));
-          console.log('🧊 Sent ICE candidate');
-        }
-      };
-
-      startAudioLevelMonitoring();
-      setVoiceState(prev => ({ ...prev, isConnected: true }));
-      
-    } catch (error) {
-      console.error('Failed to initialize voice chat:', error);
-      setVoiceState(prev => ({
-        ...prev,
-        connectionStatus: 'Failed to initialize'
-      }));
-    }
-  };
-
-
-  // function which is responsible for startAudioLevelMonitoring 
-  const startAudioLevelMonitoring = () => {
-    if (!audioAnalyserRef.current) return;
-
-    const analyser = audioAnalyserRef.current;
-    analyser.fftSize = 256;
-    const bufferLength = analyser.frequencyBinCount;
-    const dataArray = new Uint8Array(bufferLength);
-
-    const updateAudioLevel = () => {
-      analyser.getByteFrequencyData(dataArray);
-      const average = dataArray.reduce((a, b) => a + b) / bufferLength;
-      const normalizedLevel = average / 255;
-      
-      setVoiceState(prev => ({
-        ...prev,
-        audioLevel: normalizedLevel
-      }));
-
-      animationFrameRef.current = requestAnimationFrame(updateAudioLevel);
-    };
-
-    updateAudioLevel();
-  };
-
-  //function which is responsible for toggling Mute
-
-  const toggleMute = () => {
-    if (localStreamRef.current) {
-      const audioTracks = localStreamRef.current.getAudioTracks();
-      audioTracks.forEach(track => {
-        track.enabled = !track.enabled;
-      });
-      setVoiceState(prev => ({ ...prev, isMuted: !prev.isMuted }));
-    }
-  };
-
-
-  // function which is responsible for toggling Deafen
-  const toggleDeafen = () => {
-    if (audioElementRef.current) {
-      audioElementRef.current.muted = !audioElementRef.current.muted;
-      setVoiceState(prev => ({ ...prev, isDeafened: !prev.isDeafened }));
-    }
-  };
+export function VoiceChat({ roomId, socket }: { roomId: string; socket: WebSocket }) {
+  const controls = useRef({ join: () => {}, leave: () => {}, mute: () => {}, sound: () => {} });
+  const [active, setActive] = useState(false);
+  const [incoming, setIncoming] = useState(false);
+  const [muted, setMuted] = useState(true);
+  const [silent, setSilent] = useState(false);
+  const [status, setStatus] = useState("Ready");
+  const [level, setLevel] = useState(0);
 
   useEffect(() => {
-    const audioElement = new Audio();
-    audioElement.autoplay = true;
-    audioElementRef.current = audioElement;
-
-    const handleWebRTCSignaling = async (event: MessageEvent) => {
-      const data = JSON.parse(event.data);
-      
-      if (data.roomId !== roomId) return;
-
-      console.log('📨 Received WebRTC message:', data.type);
-
-      switch (data.type) {
-        case 'offer':
-          if (peerConnectionRef.current) {
-            console.log('📞 Received call offer');
-            await peerConnectionRef.current.setRemoteDescription(new RTCSessionDescription(data.offer));
-            const answer = await peerConnectionRef.current.createAnswer();
-            await peerConnectionRef.current.setLocalDescription(answer);
-            socket.send(JSON.stringify({
-              type: 'answer',
-              answer,
-              roomId
-            }));
-            console.log('📞 Sent call answer');
-          }
-          break;
-
-        case 'answer':
-          if (peerConnectionRef.current) {
-            console.log('📞 Received call answer');
-            await peerConnectionRef.current.setRemoteDescription(new RTCSessionDescription(data.answer));
-          }
-          break;
-
-        case 'ice-candidate':
-          if (peerConnectionRef.current) {
-            console.log('🧊 Received ICE candidate');
-            await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(data.candidate));
-          }
-          break;
+    let id = "";
+    let stream: MediaStream | undefined;
+    let context: AudioContext | undefined;
+    let frame = 0;
+    let quiet = false;
+    const peers = new Map<string, Peer>();
+    const present = new Map<string, number>();
+    function send(type: string, to = "", fields: object = {}) {
+      if (id && socket.readyState === WebSocket.OPEN)
+        socket.send(JSON.stringify({ type, roomId, from: id, to, voice: 2, ...fields }));
+    }
+    function refresh() {
+      setIncoming(present.size > 0);
+      if (!stream) return;
+      const states = Array.from(peers.values(), p => p.pc.connectionState);
+      const count = states.filter(s => s === "connected").length;
+      setStatus(states.includes("failed") ? "Connection failed. Leave and retry." :
+        count ? "Connected · " + (count + 1) + " in call" :
+        states.length ? "Connecting…" : "Waiting for others to join");
+    }
+    function remove(key: string) {
+      present.delete(key);
+      const p = peers.get(key);
+      peers.delete(key);
+      if (p) {
+        p.pc.close();
+        p.audio.srcObject = null;
       }
-    };
-
-    socket.addEventListener('message', handleWebRTCSignaling);
+      refresh();
+    }
+    function leave() {
+      if (stream) send("offer", "", { action: "leave" });
+      id = "";
+      stream?.getTracks().forEach(t => t.stop());
+      stream = undefined;
+      cancelAnimationFrame(frame);
+      void context?.close();
+      context = undefined;
+      for (const key of Array.from(peers.keys())) remove(key);
+      quiet = false;
+      setActive(false);
+      setMuted(true);
+      setSilent(false);
+      setLevel(0);
+      setStatus("Ready");
+    }
+    function play(audio: HTMLAudioElement) {
+      void audio.play().catch(() => {
+        if (audio.srcObject) setStatus("Playback blocked. Toggle sound to retry.");
+      });
+    }
+    function create(key: string, local: MediaStream) {
+      const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+      const audio = new Audio();
+      audio.muted = quiet;
+      const p: Peer = { pc, audio, queue: Promise.resolve(), pending: [] };
+      peers.set(key, p);
+      local.getTracks().forEach(t => pc.addTrack(t, local));
+      pc.ontrack = e => {
+        if (peers.get(key) !== p) return;
+        audio.srcObject = e.streams[0] || new MediaStream([e.track]);
+        play(audio);
+      };
+      pc.onconnectionstatechange = refresh;
+      pc.onicecandidate = e => {
+        if (e.candidate && peers.get(key) === p)
+          send("ice-candidate", key, { candidate: e.candidate });
+      };
+      refresh();
+      return p;
+    }
+    // The room relays offer, answer and ICE. Presence uses an offer envelope
+    // without SDP so a listener never needs microphone access to see an invite.
+    function receive(event: MessageEvent) {
+      let d;
+      try { d = JSON.parse(event.data); } catch { return; }
+      if (!d || d.voice !== 2 || String(d.roomId) !== String(roomId) ||
+          !["offer", "answer", "ice-candidate"].includes(d.type)) return;
+      const key = d.from;
+      if (typeof key !== "string" || !key || key === id || (d.to && d.to !== id)) return;
+      if (d.action === "leave") return remove(key);
+      const hello = d.action === "hello";
+      if (hello) {
+        present.set(key, Date.now());
+        setIncoming(true);
+      }
+      if (!stream || !id) return;
+      if (hello && !d.to) send("offer", key, { action: "hello" });
+      // Only the lower session ID initiates, including simultaneous joins.
+      if (hello && (peers.has(key) || id > key)) return;
+      if (!hello && d.to !== id) return;
+      const p = peers.get(key) || create(key, stream);
+      const pc = p.pc;
+      p.queue = p.queue.then(async () => {
+        if (peers.get(key) !== p) return;
+        if (hello) {
+          await pc.setLocalDescription(await pc.createOffer());
+          if (peers.get(key) === p) send("offer", key, { offer: pc.localDescription });
+          return;
+        }
+        if (d.type === "ice-candidate") {
+          if (!pc.remoteDescription) p.pending.push(d.candidate);
+          else await pc.addIceCandidate(d.candidate);
+          return;
+        }
+        const offer = d.type === "offer";
+        if (offer ? id < key : pc.signalingState !== "have-local-offer") return;
+        await pc.setRemoteDescription(offer ? d.offer : d.answer);
+        if (offer) {
+          await pc.setLocalDescription(await pc.createAnswer());
+          if (peers.get(key) === p) send("answer", key, { answer: pc.localDescription });
+        }
+        for (const c of p.pending.splice(0)) await pc.addIceCandidate(c);
+      }).catch(() => {
+        if (peers.get(key) === p) setStatus("Call setup failed. Leave and retry.");
+      });
+    }
+    async function join() {
+      if (id) return;
+      if (socket.readyState !== WebSocket.OPEN) {
+        setStatus("Room disconnected. Reopen the room.");
+        return;
+      }
+      const token = crypto.randomUUID();
+      id = token;
+      setActive(true);
+      setStatus("Waiting for microphone permission…");
+      try {
+        const local = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (id !== token) {
+          local.getTracks().forEach(t => t.stop());
+          return;
+        }
+        stream = local;
+        local.getAudioTracks().forEach(t => {
+          t.enabled = false;
+          t.onended = () => { if (id === token) { leave(); setStatus("Microphone disconnected"); } };
+        });
+        refresh();
+        send("offer", "", { action: "hello" });
+      } catch (err) {
+        if (id !== token) return;
+        leave();
+        setStatus(err instanceof Error && err.name === "NotAllowedError" ?
+          "Allow microphone access and retry." : "Microphone unavailable. Check your device.");
+      }
+    }
+    function mute() {
+      if (!stream) return;
+      const enabled = !stream.getAudioTracks()[0].enabled;
+      stream.getAudioTracks().forEach(t => { t.enabled = enabled; });
+      setMuted(!enabled);
+      if (!context && enabled && window.AudioContext) {
+        context = new AudioContext();
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 256;
+        context.createMediaStreamSource(stream).connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const update = () => {
+          analyser.getByteFrequencyData(data);
+          setLevel(Math.round(data.reduce((a,b) => a+b,0) / data.length / 2.55));
+          frame = requestAnimationFrame(update);
+        };
+        update();
+      }
+    }
+    function sound() {
+      quiet = !quiet;
+      setSilent(quiet);
+      peers.forEach(({ audio }) => {
+        audio.muted = quiet;
+        if (!quiet && audio.srcObject) play(audio);
+      });
+      refresh();
+    }
+    controls.current = { join, leave, mute, sound };
+    function disconnect() {
+      present.clear();
+      leave();
+      setIncoming(false);
+      setStatus("Room disconnected. Reopen the room.");
+    }
+    const timer = window.setInterval(() => {
+      if (stream) send("offer", "", { action: "hello" });
+      present.forEach((last, key) => {
+        if (Date.now() - last > 45000 && peers.get(key)?.pc.connectionState !== "connected") remove(key);
+      });
+    }, 5000);
+    socket.addEventListener("message", receive);
+    socket.addEventListener("close", disconnect);
+    window.addEventListener("pagehide", leave);
     return () => {
-      socket.removeEventListener('message', handleWebRTCSignaling);
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-      localStreamRef.current?.getTracks().forEach(track => track.stop());
-      peerConnectionRef.current?.close();
-      if (audioElementRef.current) {
-        audioElementRef.current.srcObject = null;
-      }
+      clearInterval(timer);
+      socket.removeEventListener("message", receive);
+      socket.removeEventListener("close", disconnect);
+      window.removeEventListener("pagehide", leave);
+      present.clear();
+      leave();
+      setIncoming(false);
     };
   }, [roomId, socket]);
 
   return (
-    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 bg-gray-800 rounded-xl shadow-lg p-3 space-y-3">
-      <div className="flex space-x-2">
-        {/* On clicking this icon user will be able to toggle the mute functoinality */}
-        <IconButton
-          onClick={toggleMute}
-          activated={!voiceState.isMuted}
-          icon={voiceState.isMuted ? <MicOff className="w-5 h-5 text-white" /> : <Mic className="w-5 h-5 text-white" />}
-          label={voiceState.isMuted ? "Unmute" : "Mute"}
-          className="bg-gray-700 hover:bg-gray-600"
-        />
-
-        {/* On clicking this icon user will be able to toggle the deafen */}
-        <IconButton
-          onClick={toggleDeafen}
-          activated={!voiceState.isDeafened}
-          icon={voiceState.isDeafened ? <VolumeX className="w-5 h-5 text-white" /> : <Volume2 className="w-5 h-5 text-white" />}
-          label={voiceState.isDeafened ? "Undeafen" : "Deafen"}
-          className="bg-gray-700 hover:bg-gray-600"
-        />
-
-        {/* on clicking this button video call will be started */}
-        <button
-          onClick={startCall}
-          className="px-3 py-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-        >
-          Start Call
+    <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 bg-gray-800 text-white rounded-xl shadow-lg p-3 space-y-2 text-sm">
+      <div className="flex items-center justify-center gap-2">
+        {active && <>
+          <button className="p-2 rounded-lg bg-gray-700" aria-label={muted ? "Unmute" : "Mute"} onClick={() => controls.current.mute()}>
+            {muted ? <MicOff size={18}/> : <Mic size={18}/>}
+          </button>
+          <button className="p-2 rounded-lg bg-gray-700" aria-label={silent ? "Enable sound" : "Disable sound"} onClick={() => controls.current.sound()}>
+            {silent ? <VolumeX size={18}/> : <Volume2 size={18}/>}
+          </button>
+        </>}
+        <button className={"px-3 py-2 rounded-lg whitespace-nowrap " + (active ? "bg-red-600" : "bg-blue-600")}
+          onClick={() => active ? controls.current.leave() : controls.current.join()}>
+          {active ? "Leave Call" : incoming ? "Join Call" : "Start Call"}
         </button>
       </div>
-      
-      <div className="text-white text-sm space-y-1">
-        <div>Status: {voiceState.connectionStatus}</div>
-        <div>Audio Level: 
-          <div className="w-20 h-2 bg-gray-700 rounded-full overflow-hidden inline-block ml-2">
-            <div 
-              className="h-full bg-green-500 transition-all duration-100"
-              style={{ width: `${voiceState.audioLevel * 100}%` }}
-            />
-          </div>
-        </div>
-      </div>
+      <div role="status">{!active && incoming && status === "Ready" ? "Voice call in progress" : status}</div>
+      {active && (muted ? <div>Mic muted · Tap mic to speak</div> :
+        <div className="h-1 bg-gray-700 rounded"><div className="h-full bg-green-500" style={{ width: level + "%" }}/></div>)}
     </div>
   );
 }
