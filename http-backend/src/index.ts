@@ -210,23 +210,27 @@ const runtimes = new Map([
 ]);
 let runTimes: number[] = [];
 app.post("/execute-code", middleware, async (req: Request, res: Response): Promise<void> => {
-  const {language, code, stdin = ""} = req.body || {};
+  const result = await executeProgram(req.body || {});
+  res.status(result.status).json(result.body);
+});
+
+async function executeProgram(input: {language:string;code:string;stdin?:string}): Promise<{
+  status:number; body:{message?:string;output?:string}
+}> {
+  const {language, code, stdin = ""} = input;
   const runtime = runtimes.get(language);
   if (!runtime || typeof code !== "string" || !code.trim() || code.length > 50000 ||
       typeof stdin !== "string" || stdin.length > 10000) {
-    res.status(400).json({message:"Check language, code and input size."});
-    return;
+    return {status:400,body:{message:"Check language, code and input size."}};
   }
   const {JDOODLE_CLIENT_ID:clientId, JDOODLE_CLIENT_SECRET:clientSecret} = process.env;
   if (!clientId || !clientSecret || !process.env.JWT_SECRET) {
-    res.status(503).json({message:"Check the HTTP backend configuration."});
-    return;
+    return {status:503,body:{message:"Check the HTTP backend configuration."}};
   }
   const now = Date.now();
   runTimes = runTimes.filter(t => now-t < 60000);
   if (runTimes.length >= 12) {
-    res.status(429).json({message:"Server busy. Try again in a minute."});
-    return;
+    return {status:429,body:{message:"Server busy. Try again in a minute."}};
   }
   runTimes.push(now);
   try {
@@ -240,14 +244,13 @@ app.post("/execute-code", middleware, async (req: Request, res: Response): Promi
     if (status !== 200 || typeof data?.output !== "string") {
       const message = status === 429 ? "JDoodle quota reached. Check daily credits." :
         [401,403].includes(status) ? "Check JDoodle credentials on the server." : "JDoodle could not execute the program.";
-      res.status(status === 429 ? 429 : 502).json({message});
-      return;
+      return {status:status === 429 ? 429 : 502,body:{message}};
     }
-    res.json({output:data.output});
+    return {status:200,body:{output:data.output}};
   } catch {
-    res.status(502).json({message:"JDoodle timed out or could not be reached."});
+    return {status:502,body:{message:"JDoodle timed out or could not be reached."}};
   }
-});
+}
 
 // Use one HTTP server for Express and WebSocket upgrades on Vercel.
 import { createServer } from 'node:http';
@@ -257,7 +260,21 @@ const sockets = new WebSocketServer({server, path:'/ws', maxPayload: 256 * 1024}
 type Member = {hostId: string; room: string; userId: string; username: string};
 const peers = new Map<WebSocket, Member>();
 
+const getDefaultCode = (lang: string): string => {
+    switch (lang) {
+      case "javascript":
+        return 'console.log("Hello, World!");';
+      case "python":
+        return 'print("Hello, World!")';
+      case "cpp":
+        return '#include <iostream>\n\nint main() {\n    std::cout << "Hello, World!" << std::endl;\n    return 0;\n}';
+      default:
+        return "";
+    }
+  };
+
 type RoomSession = {
+  runs: Map<string,{running:boolean; revision:number; output:string}>;
   messages: {userId:string; username:string; msg:string}[];
   docs: Map<string,{code:string; revision:number}>;
   language: string;
@@ -266,7 +283,7 @@ const sessions = new Map<string, RoomSession>();
 function sessionFor(room: string) {
   let session = sessions.get(room);
   if (!session) {
-    session = {messages:[], docs:new Map(), language:"javascript"};
+    session = {runs:new Map(), messages:[], docs:new Map(), language:"javascript"};
     sessions.set(room, session);
   }
   return session;
@@ -349,6 +366,35 @@ sockets.on('connection', (socket, request) => {
         }
         return;
       }
+      if (type === 'run_code') {
+        const session = sessionFor(actor.room);
+        const language = session.language;
+        const doc = session.docs.get(language);
+        const revision = doc?.revision ?? 0;
+        if (event.language !== language || (doc?.code ?? getDefaultCode(language)) !== event.code ||
+            typeof event.code !== 'string' || !event.code.trim() || event.code.length > 50000) {
+          socket.send(JSON.stringify({type:'run_rejected',roomId}));
+          return;
+        }
+        function publish() {
+          const data = JSON.stringify({type:'run_state',roomId,language,run:session.runs.get(language)});
+          for (const [peer, viewer] of peers)
+            if (viewer.room === String(id) && peer.readyState === WebSocket.OPEN) peer.send(data);
+        }
+        if (session.runs.get(language)?.running) { publish(); return; }
+        const run = {running:true, revision, output:"Running…"};
+        session.runs.set(language,run);
+        publish();
+        // Do not block this socket's edits, chat or voice traffic during execution.
+        void executeProgram(event).then(({body}) => {
+          if (sessions.get(String(id)) !== session) return;
+          run.running = false;
+          const text = body.output || body.message || "(No output)";
+          run.output = text.length > 60000 ? text.slice(0,60000) + "\n[Output truncated]" : text;
+          publish();
+        });
+        return;
+      }
       if (type === 'get_code' || type === 'code_change' || type === 'code_language') {
         const session = sessionFor(actor.room);
         const language = type === 'get_code' ? session.language : event.language;
@@ -356,7 +402,7 @@ sockets.on('connection', (socket, request) => {
         let doc = session.docs.get(language);
         const state = () => ({type:'code_state',roomId,language,revision:doc?.revision ?? 0,code:doc?.code});
         if (type === 'get_code') {
-          socket.send(JSON.stringify(state()));
+          socket.send(JSON.stringify({...state(),run:session.runs.get(language)}));
           return;
         }
         if (type === 'code_language') session.language = language;
@@ -371,7 +417,7 @@ sockets.on('connection', (socket, request) => {
         }
         for (const [peer,viewer] of peers) {
           if (viewer.room === actor.room && peer.readyState === WebSocket.OPEN)
-            peer.send(JSON.stringify({...state(),select:type === 'code_language',ack:peer === socket && type === 'code_change'}));
+            peer.send(JSON.stringify({...state(),run:type === 'code_language' ? session.runs.get(language) : undefined,select:type === 'code_language',ack:peer === socket && type === 'code_change'}));
         }
         return;
       }
