@@ -41,67 +41,47 @@ export function Canvas({
     }
   }, [canvasRef, roomId, socket]);
 
-  const [screen, setScreen] = useState(1200);
-  const [widths, setWidths] = useState({editor:0,chat:0});
+  const [screen,setScreen] = useState(1200);
+  const [width,setWidth] = useState(0);
   useEffect(() => {
-    function measure() { setScreen(window.innerWidth); }
+    const measure = () => setScreen(window.innerWidth);
     measure();
     window.addEventListener("resize",measure);
     return () => window.removeEventListener("resize",measure);
   }, []);
-  const split = showEditor && isChatOpen;
-  const gap = Math.min(64, screen * 0.06);
-  const available = screen - gap;
-  const minEditor = Math.min(340, split ? available * 0.54 : available);
-  const minChat = Math.min(260, split ? available * 0.46 : available);
-  const preferred = Math.round(screen / 4);
-  const clamp = (n:number, low:number, high:number) => Math.max(low,Math.min(high,n));
-  const editorWidth = clamp(widths.editor || preferred,minEditor,available - (split ? minChat : 0));
-  const chatWidth = clamp(widths.chat || preferred,minChat,available - (split ? editorWidth : 0));
-
-  function grip(side:"editor"|"chat") {
-    const left = side === "editor";
-    const size = left ? editorWidth : chatWidth;
-    const low = left ? minEditor : minChat;
-    const high = available - (split ? (left ? chatWidth : editorWidth) : 0);
-    const resize = (value:number) => {
-      const width = clamp(value,low,high);
-      setWidths(old => ({...(split ? {editor:editorWidth,chat:chatWidth} : old),[side]:width}));
-    };
-    return (
-      <div role="separator" aria-label={left ? "Resize code editor" : "Resize chat"}
-        aria-orientation="vertical" tabIndex={0}
-        aria-valuemin={Math.round(low)} aria-valuemax={Math.round(high)} aria-valuenow={Math.round(size)}
-        title="Drag to resize · Double-click to reset"
-        className="fixed top-0 bottom-0 z-40 flex w-3 cursor-col-resize touch-none select-none items-center justify-center hover:bg-sky-500/30 focus-visible:bg-sky-500/40"
-        style={left ? {left:size-6} : {right:size-6}}
-        onPointerDown={e => {
-          if (e.button !== 0) return;
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={e => {
-          if (e.currentTarget.hasPointerCapture(e.pointerId))
-            resize(left ? e.clientX : screen-e.clientX);
-        }}
-        onDoubleClick={() => resize(preferred)}
-        onKeyDown={e => {
-          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-          e.preventDefault();
-          resize(size + ((e.key === "ArrowRight") === left ? 24 : -24));
-        }}>
-        <span className="h-16 w-1 rounded-full bg-sky-500 shadow" />
-      </div>
-    );
-  }
+  const maxWidth = Math.floor(screen * (isChatOpen ? 0.75 : 0.95));
+  const minWidth = Math.min(260,maxWidth);
+  const clamp = (n:number) => Math.max(minWidth,Math.min(maxWidth,n));
+  const editorWidth = clamp(width || Math.round(screen / 4));
 
   return (
-    <div className="h-screen relative flex overflow-hidden" style={{"--chat-width":chatWidth+"px"} as React.CSSProperties}>
-      {showEditor && grip("editor")}
-      {isChatOpen && grip("chat")}
+    <div className="h-screen relative flex overflow-hidden">
+      {showEditor && (
+        <div role="separator" aria-label="Resize code editor" aria-orientation="vertical"
+          aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={editorWidth}
+          tabIndex={0} title="Drag to resize · Double-click to reset"
+          className="fixed top-0 bottom-0 z-40 flex w-3 cursor-col-resize touch-none select-none items-center justify-center bg-zinc-800 hover:bg-sky-900 focus-visible:bg-sky-900"
+          style={{left:editorWidth-12}}
+          onPointerDown={e => {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onPointerMove={e => {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) setWidth(clamp(e.clientX+6));
+          }}
+          onDoubleClick={() => setWidth(0)}
+          onKeyDown={e => {
+            if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+            e.preventDefault();
+            setWidth(clamp(editorWidth + (e.key === "ArrowRight" ? 24 : -24)));
+          }}>
+          <span className="h-16 w-1 rounded-full bg-sky-400" />
+        </div>
+      )}
       {/* Code Editor */}
       {showEditor && (
-        <div style={{width:editorWidth}} className={`h-full fixed left-0 top-0 transform transition-transform duration-300 z-20 overflow-hidden`}>
+        <div style={{width:editorWidth}} className={`h-full fixed pr-3 left-0 top-0 transform transition-transform duration-300 z-20 overflow-hidden`}>
           <MonacoEditor
             roomId={roomId}
             socket={socket}
@@ -110,7 +90,7 @@ export function Canvas({
           />
           <button
             aria-label="Close code editor" onClick={() => setShowEditor(false)}
-            className="absolute right-2 top-1/2 transform -translate-y-1/2 bg-black text-white p-3 rounded-full shadow-lg hover:bg-red-700 transition-colors"
+            className="absolute right-4 top-1 bg-black text-white p-1 rounded-lg shadow-lg hover:bg-red-700 transition-colors"
           >
             <ChevronLeft />
           </button>
