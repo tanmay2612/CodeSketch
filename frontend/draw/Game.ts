@@ -48,10 +48,44 @@ export class Game {
     this.initZoomHandlers();
   }
 
+  private pointer: number | null = null;
+
+  private cancelDrag = (event?: Event) => {
+    if (event instanceof PointerEvent && event.pointerId !== this.pointer) return;
+    const id = this.pointer;
+    this.pointer = null;
+    this.clicked = false;
+    this.currentPencilStroke = [];
+    if (this.activeShape?.type === "move") {
+      const move = this.activeShape;
+      this.existingShapes = this.existingShapes.map(s => s === move ? move.shape : s);
+    }
+    this.activeShape = null;
+    if (id !== null && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    this.redrawCanvas();
+  };
+
+  clearCanvas() {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      window.alert("Connection lost. Reconnect before clearing the board.");
+      return;
+    }
+    this.existingShapes = [];
+    this.cancelDrag();
+    this.socket.send(JSON.stringify({
+      type: "chat",
+      roomId: this.roomId,
+      message: JSON.stringify({ type: "update", shapes: [] })
+    }));
+  }
+
   destroy() {
-    this.canvas.removeEventListener("mousedown", this.mouseDownHandler);
-    this.canvas.removeEventListener("mouseup", this.mouseUpHandler);
-    this.canvas.removeEventListener("mousemove", this.mouseMoveHandler);
+    this.canvas.removeEventListener("pointercancel", this.cancelDrag);
+    this.canvas.removeEventListener("lostpointercapture", this.cancelDrag);
+    window.removeEventListener("blur", this.cancelDrag);
+    this.canvas.removeEventListener("pointerdown", this.mouseDownHandler);
+    this.canvas.removeEventListener("pointerup", this.mouseUpHandler);
+    this.canvas.removeEventListener("pointermove", this.mouseMoveHandler);
     this.canvas.removeEventListener("wheel", this.wheelHandler);
     window.removeEventListener("keydown", this.keyDownHandler);
     window.removeEventListener("keyup", this.keyUpHandler);
@@ -93,6 +127,7 @@ export class Game {
         const parsedShape = JSON.parse(message.message);
         if (parsedShape.type === "update") {
           this.existingShapes = parsedShape.shapes;
+          if (!this.existingShapes.length) this.cancelDrag();
         } else {
           this.existingShapes.push(parsedShape.shape);
         }
@@ -247,7 +282,10 @@ export class Game {
     }
   };
 
-  mouseDownHandler = (e: MouseEvent) => {
+  mouseDownHandler = (e: PointerEvent) => {
+    if (!e.isPrimary || e.button !== 0 || this.clicked) return;
+    this.canvas.setPointerCapture(e.pointerId);
+    this.pointer = e.pointerId;
     this.clicked = true;
     const rect = this.canvas.getBoundingClientRect();
     const screenX = e.clientX - rect.left;
@@ -314,10 +352,11 @@ export class Game {
     }
   };
 
-  mouseUpHandler = (e: MouseEvent) => {
-    if (!this.clicked) return;
-  
+  mouseUpHandler = (e: PointerEvent) => {
+    if (!this.clicked || this.pointer !== e.pointerId) return;
+    this.pointer = null;
     this.clicked = false;
+    if (this.isPanning) return;
     const rect = this.canvas.getBoundingClientRect();
     const screenX = e.clientX - rect.left;
     const screenY = e.clientY - rect.top;
@@ -431,7 +470,12 @@ private drawEraserPreview(x: number, y: number) {
 }
 
 
-mouseMoveHandler = (e: MouseEvent) => {
+mouseMoveHandler = (e: PointerEvent) => {
+  if (this.pointer !== e.pointerId) return;
+  if (!(e.buttons & 1)) {
+    this.mouseUpHandler(e);
+    return;
+  }
   const rect = this.canvas.getBoundingClientRect();
   const screenX = e.clientX - rect.left;
   const screenY = e.clientY - rect.top;
@@ -571,9 +615,13 @@ eraseShape(x: number, y: number) {
 }
 
 initMouseHandlers() {
-  this.canvas.addEventListener("mousedown", this.mouseDownHandler);
-  this.canvas.addEventListener("mouseup", this.mouseUpHandler);
-  this.canvas.addEventListener("mousemove", this.mouseMoveHandler);
+  this.canvas.style.touchAction = "none";
+  this.canvas.addEventListener("pointercancel", this.cancelDrag);
+  this.canvas.addEventListener("lostpointercapture", this.cancelDrag);
+  window.addEventListener("blur", this.cancelDrag);
+  this.canvas.addEventListener("pointerdown", this.mouseDownHandler);
+  this.canvas.addEventListener("pointerup", this.mouseUpHandler);
+  this.canvas.addEventListener("pointermove", this.mouseMoveHandler);
 }
 
 initZoomHandlers() {
