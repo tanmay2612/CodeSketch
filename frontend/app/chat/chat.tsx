@@ -60,7 +60,7 @@ export default function ChatInterface({ setIsChatOpen, socket, roomId, isChatOpe
 
   if (!isChatOpen) return null;
   return (
-    <div style={{width:"var(--chat-width, 25vw)"}} className="h-screen fixed top-0 right-0 flex flex-col bg-white/90 backdrop-blur-sm z-30 border border-gray-100">
+    <div className="h-screen fixed top-0 right-0 w-1/4 flex flex-col bg-white/90 backdrop-blur-sm z-30 border border-gray-100">
       {/* Header */}
       <div className="flex justify-between items-center p-4 bg-white border-b border-gray-100">
         <h2 className="text-2xl font-bold bg-gradient-to-r from-gray-800 via-gray-600 to-gray-800 bg-clip-text text-transparent tracking-wide drop-shadow-sm">
