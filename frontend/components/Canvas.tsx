@@ -64,10 +64,11 @@ export function Canvas({
       {/* Code Editor Toggle Button */}
       {!showEditor && (
         <button
+          aria-label="Open code editor" title="Open code editor"
           onClick={() => setShowEditor(true)}
-          className="fixed left-4 top-4 z-30 bg-black rounded-xl shadow-lg p-3 hover:bg-gray-700 transition-colors"
+          className="fixed left-4 top-4 z-30 bg-black text-white rounded-xl shadow-lg p-2.5 hover:bg-gray-700 transition-colors"
         >
-          <Code2Icon className="w-5 h-5" />
+          <Code2Icon className="w-6 h-6 text-white" strokeWidth={2.25} />
         </button>
       )}
 
@@ -92,10 +93,11 @@ export function Canvas({
     {/* Chat Toggle Button */}
     {!isChatOpen && (
       <button
+        aria-label="Open messages" title="Open messages"
         onClick={() => setIsChatOpen(true)}
-        className="fixed right-4 top-4 z-30 bg-black rounded-xl shadow-lg p-3 hover:bg-gray-700 transition-colors"
+        className="fixed right-4 top-4 z-30 bg-black text-white rounded-xl shadow-lg p-2.5 hover:bg-gray-700 transition-colors"
       >
-        <MessageCircle className="w-5 h-5 text-white" />
+        <MessageCircle className="w-6 h-6 text-white" strokeWidth={2.25} />
       </button>
     )}
 
