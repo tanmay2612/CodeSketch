@@ -179,8 +179,8 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      <div className="bg-[#1e1e1e] p-2 flex flex-wrap gap-1 justify-between items-center">
-        <div className="flex items-center space-x-4">
+      <div className="bg-[#1e1e1e] p-2 pr-11 flex flex-wrap gap-1 justify-between items-center">
+        <div className="flex items-center flex-wrap gap-1">
           <span className="text-white text-sm">{notice || "Live editor"}</span>
           <select
             value={language}
@@ -203,7 +203,7 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
           {running ? "Running…" : "Run Code"}
         </button>
       </div>
-      <div className="flex-grow min-h-0">
+      <div className="flex-1 min-h-0 min-w-0">
         <Editor
           height="100%"
           value={doc?.text ?? ""}
@@ -211,6 +211,14 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
           theme="vs-dark"
           options={{
             readOnly: !doc || notice === "Disconnected",
+            wordWrap: "on",
+            wrappingIndent: "none",
+            wrappingStrategy: "advanced",
+            scrollBeyondLastColumn: 0,
+            lineNumbersMinChars: 2,
+            folding: false,
+            lineDecorationsWidth: 4,
+            scrollbar: { horizontal: "hidden", verticalScrollbarSize: 8 },
             minimap: { enabled: false },
             fontSize: 14,
             scrollBeyondLastLine: false,
@@ -222,9 +230,9 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
         />
       </div>
       <textarea className="bg-zinc-900 text-white p-2" aria-label="Standard input" rows={2} placeholder="Standard input (output shared with room)" value={stdin} onChange={e => setStdin(e.target.value)} />
-      <div className="h-48 bg-[#1e1e1e] text-white p-2 font-mono text-sm">
+      <div className="h-[min(24vh,12rem)] overflow-y-auto bg-[#1e1e1e] text-white p-2 font-mono text-sm">
         <div className="mb-2 text-gray-400">Room output{run && (dirty || version !== run.revision) ? " · earlier version" : ""}</div>
-        <div className="whitespace-pre-wrap overflow-y-auto max-h-36">
+        <div className="whitespace-pre-wrap break-all overflow-y-auto max-h-36">
           {error || run?.output}
         </div>
       </div>
