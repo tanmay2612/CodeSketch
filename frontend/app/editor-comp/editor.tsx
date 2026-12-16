@@ -6,6 +6,7 @@ import { HTTP_Backend } from "@/config";
 interface MonacoEditorProps {
   roomId: string;
   socket: WebSocket;
+  canEdit?: boolean;
   language: "javascript" | "python" | "cpp";
   onLanguageChange: (lang: "javascript" | "python" | "cpp") => void;
 }
@@ -15,10 +16,17 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
   socket,
   language,
   onLanguageChange,
+  canEdit = false,
 }) => {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const [output, setOutput] = useState<string>("");
   const isLocalChange = useRef<boolean>(false);
+
+  const editable = useRef(canEdit);
+  useEffect(() => {
+    editable.current = canEdit;
+    editorRef.current?.updateOptions({readOnly: !canEdit});
+  }, [canEdit]);
 
   const languages = [
     { id: "javascript", label: "JavaScript" },
@@ -46,7 +54,7 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
 
     editor.onDidChangeModelContent(() => {
       const code = editor.getValue();
-      if (socket.readyState === 1 && code !== undefined && !isLocalChange.current) {
+      if (editable.current && socket.readyState === 1 && code !== undefined && !isLocalChange.current) {
         socket.send(
           JSON.stringify({
             type: "code_change",
@@ -134,6 +142,7 @@ export const MonacoEditor: React.FC<MonacoEditorProps> = ({
           language={language}
           theme="vs-dark"
           options={{
+            readOnly: !canEdit,
             minimap: { enabled: false },
             fontSize: 14,
             scrollBeyondLastLine: false,
