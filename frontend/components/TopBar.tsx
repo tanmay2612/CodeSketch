@@ -1,13 +1,12 @@
 import { Game } from "@/draw/Game";
 import { Pencil, RectangleHorizontal, Circle, Eraser, Move, ChevronDown, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { clearCanvas, Tool } from "./Canvas";
+import type { Tool } from "./Canvas";
 
 export const Topbar = ({
     selectedTool,
     setSelectedTool,
-    game,
-    roomId
+    game
   }: {
     selectedTool: Tool;
     setSelectedTool: (s: Tool) => void;
@@ -176,7 +175,7 @@ export const Topbar = ({
                 </button>
                 <button
                   onClick={() => {
-                    clearCanvas(roomId);
+                    game?.clearCanvas();
                     setShowClearAlert(false);
                   }}
                   className="px-4 py-2 bg-red-500 text-white rounded-lg hover:bg-red-600 transition-all"
