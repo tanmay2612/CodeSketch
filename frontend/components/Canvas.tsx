@@ -19,6 +19,7 @@ export function Canvas({
   roomId: string;
   username: string;
 }) {
+  const [canEdit, setCanEdit] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [game, setGame] = useState<Game>();
   const [selectedTool, setSelectedTool] = useState<Tool>("circle");
@@ -49,6 +50,7 @@ export function Canvas({
           <MonacoEditor
             roomId={roomId}
             socket={socket}
+            canEdit={canEdit}
             language={language}
             onLanguageChange={setLanguage}
           />
@@ -101,7 +103,7 @@ export function Canvas({
       </button>
     )}
 
-      {!isChatOpen && <RoomMembers socket={socket} roomId={roomId} />}
+      <RoomMembers socket={socket} roomId={roomId} hidden={isChatOpen} onPermission={setCanEdit} />
 
       {/* Voice Chat */}
       {!isChatOpen && (
@@ -115,13 +117,18 @@ export function Canvas({
           width={window.innerWidth}
           height={window.innerHeight}
           className="absolute top-0 left-0"
+          style={{pointerEvents: canEdit ? "auto" : "none"}}
         />
-        <Topbar
+        {canEdit ? <Topbar
           selectedTool={selectedTool}
           setSelectedTool={setSelectedTool}
           game={game}
           roomId={roomId}
-        />
+        /> : (
+          <div role="status" className="fixed top-4 left-1/2 z-10 -translate-x-1/2 rounded-xl bg-gray-900 px-4 py-3 text-center text-sm font-medium text-white shadow-lg">
+            View only · Host controls editing
+          </div>
+        )}
       </div>
     </div>
   );
@@ -138,9 +145,12 @@ export async function clearCanvas(roomId: string) {
     window.location.reload();
   }
 }
-type RoomMember = { username: string; self: boolean };
+type RoomMember = { username: string; self: boolean; host: boolean; canEdit: boolean; id?: string };
 
-function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
+function RoomMembers({socket, roomId, hidden, onPermission}: {
+  socket: WebSocket; roomId: string; hidden: boolean; onPermission: (enabled: boolean) => void;
+}) {
+  const [allowAll, setAllowAll] = useState(false);
   const [members, setMembers] = useState<RoomMember[] | null>(null);
   const [open, setOpen] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -148,15 +158,21 @@ function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
 
   useEffect(() => {
     setMembers(null);
+    onPermission(false);
     setOffline(socket.readyState !== WebSocket.OPEN);
     function receive(event: MessageEvent) {
       try {
         const data = JSON.parse(event.data);
         if (data.type !== "room_members" || String(data.roomId) !== String(roomId)) return;
-        if (Array.isArray(data.members)) setMembers(data.members);
+        if (Array.isArray(data.members)) {
+          const list: RoomMember[] = data.members;
+          setMembers(list);
+          setAllowAll(data.allowAll === true);
+          onPermission(list.some(person => person.self && person.canEdit === true));
+        }
       } catch { /* Ignore unrelated socket traffic. */ }
     }
-    function disconnect() { setOffline(true); setMembers(null); }
+    function disconnect() { onPermission(false); setOffline(true); setMembers(null); }
     socket.addEventListener("message", receive);
     socket.addEventListener("close", disconnect);
     if (socket.readyState === WebSocket.OPEN)
@@ -170,7 +186,7 @@ function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
       socket.removeEventListener("message", receive);
       socket.removeEventListener("close", disconnect);
     };
-  }, [socket, roomId]);
+  }, [socket, roomId, onPermission]);
 
   useEffect(() => {
     if (!open) return;
@@ -188,6 +204,13 @@ function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
     };
   }, [open]);
 
+  const host = members?.some(person => person.self && person.host);
+  function access(action: "all" | "host" | "grant" | "revoke", target?: string) {
+    if (host && socket.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({type:"set_access", roomId, action, target}));
+  }
+
+  if (hidden) return null;
   return (
     <div ref={panel} className="fixed right-4 top-20 z-30 flex flex-col items-end gap-2 text-sm">
       <button type="button" aria-expanded={open} title="People in this room"
@@ -198,15 +221,34 @@ function RoomMembers({socket, roomId}: {socket: WebSocket; roomId: string}) {
         <span aria-live="polite">{members?.length || (offline || members ? "–" : "…")}</span>
       </button>
       {open && (
-        <div className="w-60 max-w-[85vw] rounded-2xl border border-gray-200 bg-white p-3 text-gray-900 shadow-xl">
+        <div className="w-80 max-w-[85vw] max-h-[70vh] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-3 text-gray-900 shadow-xl">
           <h2 className="px-1 pb-2 font-semibold">People in this room</h2>
+          {host && (
+            <div className="mb-2 rounded-xl bg-gray-50 p-2">
+              <div className="flex gap-2">
+                <button onClick={() => access("all")} className="flex-1 rounded-lg bg-blue-600 py-2 text-white hover:bg-blue-700">Allow all</button>
+                <button onClick={() => access("host")} className="flex-1 rounded-lg border bg-white py-2 hover:bg-gray-100">Host only</button>
+              </div>
+              <p className="mt-2 text-xs text-gray-600">{allowAll ? "New arrivals can edit." : "New arrivals start as viewers."} Change individual access below.</p>
+            </div>
+          )}
           {members?.length ? (
             <ul className="max-h-[45vh] overflow-y-auto">
               {members.map((member, i) => (
                 <li key={i} className="flex items-center gap-2 border-t border-gray-100 px-1 py-2">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-                  <span className="break-all">{member.username}</span>
-                  {member.self && <span className="ml-auto text-xs font-medium text-blue-600">You</span>}
+                  <span className="min-w-0 flex-1 break-all">{member.username}{member.self && " (You)"}
+                    <span className={member.host ? "block text-xs font-semibold text-blue-700" : "block text-xs text-gray-500"}>
+                      {member.host ? "Host" : member.canEdit ? "Editor" : "Viewer"}
+                    </span>
+                  </span>
+                  {host && !member.host && member.id && (
+                    <button className="rounded-lg bg-gray-100 px-3 py-2 text-xs font-semibold hover:bg-gray-200"
+                      aria-label={(member.canEdit ? "Revoke editing for " : "Allow editing for ") + member.username}
+                      onClick={() => access(member.canEdit ? "revoke" : "grant", member.id)}>
+                      {member.canEdit ? "Revoke" : "Allow"}
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
