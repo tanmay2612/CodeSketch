@@ -1,5 +1,5 @@
 import { X, Send } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useState } from "react";
 
 /// ChatInterface component
@@ -19,42 +19,46 @@ interface ChatInterfaceProps {
   username: string
 }
 
-export default function ChatInterface({ setIsChatOpen, socket, roomId, username }:ChatInterfaceProps) {
+export default function ChatInterface({ setIsChatOpen, socket, roomId, isChatOpen }:ChatInterfaceProps) {
   const [messages, setMessages] = useState<{ status: string,username: string, message: string }[]>([]);
   const [input, setInput] = useState<string>("");
 
+  const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const handleMessage = (m: MessageEvent) => {
-      const data = JSON.parse(m.data);
-      setMessages((prev) => [...prev, { status: data.status, username: data.username, message: data.msg }]);
-    };
-  
-    socket.addEventListener("message", handleMessage);
-  
+    setMessages([]);
+    setInput("");
+    function receive(event: MessageEvent) {
+      const data = JSON.parse(event.data);
+      if (String(data.roomId) !== String(roomId)) return;
+      const format = (item: {msg:string; username:string; status:string}) => ({
+        message:item.msg, username:item.username, status:item.status
+      });
+      if (data.type === "message_history" && Array.isArray(data.items))
+        setMessages(data.items.map(format));
+      if (data.type === "messages" && typeof data.msg === "string")
+        setMessages(prev => [...prev,format(data)].slice(-200));
+    }
+    const load = () => socket.send(JSON.stringify({type:"get_messages",roomId}));
+    socket.addEventListener("message",receive);
+    if (socket.readyState === WebSocket.OPEN) load();
+    else socket.addEventListener("open",load);
     return () => {
-      socket.removeEventListener("message", handleMessage);
+      socket.removeEventListener("message",receive);
+      socket.removeEventListener("open",load);
     };
-  }, [socket]);
+  }, [socket, roomId]);
 
-  /// Handle sending messages
-  /// This function is called when the user sends a message
-  /// It sends the message to the server via the WebSocket connection
-  /// It also clears the input field after sending the message
-  /// @param {string} message - The message to be sent
-  /// @returns {void}
+  useEffect(() => {
+    if (isChatOpen && list.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [isChatOpen,messages]);
 
-  const handleSendMessage = () => {
-    socket.send(JSON.stringify({
-        type: "messages",
-        roomId: roomId,
-        username: username,
-        msg: input
-    }))
-    setInput("")
-  };
+  function handleSendMessage() {
+    if (!input.trim() || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({type:"messages",roomId,msg:input.trim()}));
+    setInput("");
+  }
 
-  /// Handle closing the chat
-  /// This function is called when the user closes the chat
+  if (!isChatOpen) return null;
   return (
     <div className="h-screen fixed top-0 right-0 w-1/4 flex flex-col bg-white/90 backdrop-blur-sm z-30 border border-gray-100">
       {/* Header */}
@@ -66,12 +70,12 @@ export default function ChatInterface({ setIsChatOpen, socket, roomId, username 
           onClick={() => setIsChatOpen(false)}
           className="text-gray-500 hover:text-gray-700 transition-colors"
         >
-          <X className="h-6 w-6" />
+          <X aria-label="Close messages" className="h-6 w-6" />
         </button>
       </div>
       
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-gray-200 bg-transparent">
+      <div ref={list} className="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin scrollbar-thumb-gray-200 bg-transparent">
         {messages.map((message, index) => (
           <div key={index} className={`animate-fadeIn ${message.status === "sent" ? "flex justify-end" : "flex justify-start"}`}>
             <div className="max-w-[80%] space-y-1">
@@ -84,7 +88,7 @@ export default function ChatInterface({ setIsChatOpen, socket, roomId, username 
                   ? "bg-black text-cyan-50" 
                   : "bg-white text-black border border-rose-50"}
               `}>
-                <p className="text-base leading-relaxed">{message.message}</p>
+                <p className="text-base leading-relaxed break-words">{message.message}</p>
               </div>
             </div>
           </div>
@@ -98,7 +102,7 @@ export default function ChatInterface({ setIsChatOpen, socket, roomId, username 
           handleSendMessage();
         }} className="flex gap-2">
           <input
-            type="text"
+            type="text" maxLength={2000}
             placeholder="Type your message..."
             value={input}
             onChange={(e) => setInput(e.target.value)}
