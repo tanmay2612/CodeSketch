@@ -254,28 +254,62 @@ import { createServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 const server = createServer(app);
 const sockets = new WebSocketServer({server, path:'/ws', maxPayload: 256 * 1024});
-type Member = {room: string; userId: string; username: string};
+type Member = {hostId: string; room: string; userId: string; username: string};
 const peers = new Map<WebSocket, Member>();
 
+type Access = {all: boolean; exceptions: Set<string>};
+const permissions = new Map<string, Access>();
+
+function canEdit(member: Member) {
+  if (member.userId === member.hostId) return true;
+  const rule = permissions.get(member.room);
+  return rule ? rule.all !== rule.exceptions.has(member.userId) : false;
+}
+
+function updateAccess(actor: Member, action: string, target: unknown) {
+  if (actor.userId !== actor.hostId) return;
+  const room = actor.room;
+  if (action === 'all' || action === 'host') {
+    permissions.set(room, {all: action === 'all', exceptions: new Set<string>()});
+  } else {
+    if (action !== 'grant' && action !== 'revoke') return;
+    if (typeof target !== 'string' || target === actor.hostId) return;
+    if (!Array.from(peers.values()).some(p => p.room === room && p.userId === target)) return;
+    const rule = permissions.get(room) ?? {all:false, exceptions:new Set<string>()};
+    if ((action === 'grant') === rule.all) rule.exceptions.delete(target);
+    else rule.exceptions.add(target);
+    permissions.set(room, rule);
+  }
+  publishMembers(room);
+}
+
 function publishMembers(roomId: string, target?: WebSocket) {
-  const members = new Map<string, string>();
+  const members = new Map<string, Member>();
   for (const [peer, member] of peers) {
     if (member.room === roomId && peer.readyState === WebSocket.OPEN)
-      members.set(member.userId, member.username);
+      members.set(member.userId, member);
   }
   for (const [peer, member] of peers) {
     if (target && peer !== target) continue;
     if (member.room !== roomId || peer.readyState !== WebSocket.OPEN) continue;
     peer.send(JSON.stringify({
       type: 'room_members', roomId,
-      members: Array.from(members, ([id, username]) => ({username, self: id === member.userId}))
+      allowAll: permissions.get(roomId)?.all ?? false,
+      members: Array.from(members, ([id, person]) => ({
+        username: person.username, self: id === member.userId,
+        host: id === member.hostId, canEdit: canEdit(person),
+        id: member.userId === member.hostId ? id : undefined
+      }))
     }));
   }
 }
 
 function removePeer(socket: WebSocket) {
   const member = peers.get(socket);
-  if (member && peers.delete(socket)) publishMembers(member.room);
+  if (!member || !peers.delete(socket)) return;
+  if (!Array.from(peers.values()).some(p => p.room === member.room)) {
+    permissions.delete(member.room);
+  } else publishMembers(member.room);
 }
 sockets.on('connection', (socket, request) => {
   let userId: string;
@@ -296,17 +330,23 @@ sockets.on('connection', (socket, request) => {
       const id = Number(roomId);
       if (!Number.isSafeInteger(id) || id < 1 || socket.readyState !== WebSocket.OPEN) return;
       if (type === 'join_room') {
-        const room = await prismaClient.room.findUnique({where:{id},select:{id:true}});
+        const room = await prismaClient.room.findUnique({where:{id},select:{id:true,adminId:true}});
         const user = await prismaClient.user.findUnique({where:{id:userId},select:{email:true,name:true}});
         if (!room || !user) { socket.close(1008); return; }
         if (socket.readyState !== WebSocket.OPEN) return;
         const username = user.email.includes('@') ? user.name : user.email;
         if (peers.get(socket)?.room !== String(id)) removePeer(socket);
-        peers.set(socket,{room:String(id), userId, username});
+        peers.set(socket,{room:String(id), userId, username, hostId:room.adminId});
         publishMembers(String(id));
         return;
       }
-      if (peers.get(socket)?.room !== String(id)) return;
+      const actor = peers.get(socket);
+      if (!actor || actor.room !== String(id)) return;
+      if (type === 'set_access') {
+        updateAccess(actor, event.action, event.target);
+        return;
+      }
+      if ((type === 'chat' || type === 'code_change') && !canEdit(actor)) return;
       if (type === 'leave_room') { removePeer(socket); return; }
       if (type === 'get_members') { publishMembers(String(id), socket); return; }
       if (!['chat','messages','code_change','offer','answer','ice-candidate'].includes(type)) return;
